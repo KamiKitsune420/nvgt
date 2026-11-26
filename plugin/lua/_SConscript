@@ -1,0 +1,51 @@
+﻿# Build script for the lua plugin. The vendored Lua 5.5 sources in lua55 are compiled directly into the plugin through
+# the lua55.cpp amalgamation (as C++, so lua errors unwind with exceptions), so no external dependency is needed.
+Import("env")
+
+sources = ["lua.cpp", "nvgt_lua_bridge.cpp", "lua55.cpp"]
+
+# iOS has no system(); lua's loslib only knows that when LUA_USE_IOS is defined (see lua55/loslib.c), which also
+# turns on full POSIX mode via luaconf.h. Without it, lua55.cpp fails to compile against the iphoneos SDK.
+if env["NVGT_TARGET"] == "ios":
+	env = env.Clone()
+	env.Append(CPPDEFINES = ["LUA_USE_IOS"])
+
+# Whether NVGT links this plugin into nvgt and its stubs, through static_lua_plugin=1 or a "lua" line in
+# user/static_plugins (the two ways SConstruct accepts). A shared lua library would then go unused, yet still be
+# bundled into every game that uses the plugin, so it is not built at all.
+def linked_statically():
+	if ARGUMENTS.get("static_lua_plugin", "0") == "1": return True
+	try:
+		with open(File("#user/static_plugins").abspath) as f:
+			return "lua" in [l.strip() for l in f if not l.startswith("#")]
+	except OSError:
+		return False
+
+# iOS distribution cannot load shared library plugins; only the static lib is useful there.
+if ARGUMENTS.get("no_shared_plugins", "0") == "0" and env["NVGT_TARGET"] != "ios" and not linked_statically():
+	# The shared plugin is compiled for size; the reflection bridge dispatches through script contexts anyway so raw
+	# interpreter speed is rarely the bottleneck, and a small dll matters more for game distribution.
+	size_env = env.Clone()
+	if size_env["NVGT_TARGET"] == "windows":
+		size_env["CCFLAGS"] = [f for f in size_env["CCFLAGS"] if f != "/O2"] + ["/O1", "/GL", "/Gw"]
+		size_env.Append(LINKFLAGS = ["/LTCG"])
+	else:
+		size_env["CXXFLAGS"] = [f for f in size_env["CXXFLAGS"] if f != "-O3"] + ["-Os", "-fvisibility=hidden", "-fvisibility-inlines-hidden", "-ffunction-sections", "-fdata-sections"]
+		if size_env["NVGT_TARGET"] in ("linux", "android"):
+			size_env.Append(LINKFLAGS = ["-Wl,--gc-sections"])
+		elif size_env["NVGT_TARGET"] == "macos":
+			size_env.Append(LINKFLAGS = ["-Wl,-dead_strip"])
+	shared_objects = [size_env.SharedObject(s[:-4] + "_shared", s) for s in sources]
+	size_env.SharedLibrary(env["PLUGIN_DEST_DIR"] + "/lua", shared_objects, LIBS = env["LIBS"])
+
+static_defines = list(env["CPPDEFINES"]) + [("NVGT_PLUGIN_STATIC", "lua")]
+static_objects = [env.Object(s[:-4] + "_static", s, CPPDEFINES = static_defines) for s in sources]
+static = env.StaticLibrary("#build/lib/lua", static_objects)
+# When NVGT links the plugin statically, its stubs get a Lua without the compiler and bytecode writer (see lnoparser.c),
+# so compiled games load only Lua code precompiled with lua_compile or lua_compile_file. NVGT's SConstruct links this
+# library into the stubs in place of the one above. An NVGT whose SConstruct can't do that links the full Lua everywhere.
+if linked_statically() and env.get("NVGT_STUB_LIBS"):
+	stub_objects = static_objects[:-1] + [env.Object("lua55_stub", "lua55.cpp", CPPDEFINES = static_defines + ["NVGT_LUA_BYTECODE_ONLY"])]
+	libraries = {"nvgt": static, "stub": env.StaticLibrary("#build/lib/lua_stub", stub_objects)}
+	Return("libraries")
+Return("static")
