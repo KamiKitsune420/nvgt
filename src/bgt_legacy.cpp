@@ -378,7 +378,9 @@ CScriptDictionary* bgt_deserialize(const std::string& blob) {
 				long long value = strtoll(text.c_str(), NULL, 10);
 				if (text.size() && text[0] != '-' && strtoull(text.c_str(), NULL, 10) > 0x7FFFFFFFFFFFFFFFull)
 					value = (long long)strtoull(text.c_str(), NULL, 10);
-				dict->Set(key, value);
+				// asINT64 is long on 64-bit Linux, so a bare long long is an equal-rank
+				// conversion to both Set(asINT64) and Set(double) and GCC calls it ambiguous.
+				dict->Set(key, (asINT64)value);
 				break;
 			}
 			case BGT_VALUE_DOUBLE: {
